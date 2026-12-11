@@ -9,6 +9,7 @@ import pytest
 from conftest import fixture_text
 
 from sibook_mcp import http, parse
+from sibook_mcp.dom import parse_html
 
 pytestmark = pytest.mark.anyio
 
@@ -57,6 +58,30 @@ async def test_book_pages_are_cached_but_other_pages_are_not():
     await http.html("/")
     await http.html("/")
     assert n == ["/book/7", "/", "/"]
+
+
+async def test_book_shell_renders_and_caches_details(monkeypatch):
+    shell = '<script type="application/ld+json">{"@type":"Book","price":"217500"}</script><!--Blazor:{}-->'
+    book = parse_html('<h1 class="product-title">Book title</h1>')
+    requests = []
+
+    def handler(request):
+        requests.append(request.url.path)
+        if request.url.path == "/book/7":
+            return httpx.Response(301, headers={"location": "/book/7/slug"})
+        return httpx.Response(200, text=shell)
+
+    async def render(response, query, ready, *, type_into=None):
+        assert response.url.path == "/book/7/slug" and not query
+        assert ready([book])
+        return [book]
+
+    _serve(handler)
+    monkeypatch.setattr(http, "_render", render)
+    for _ in range(2):
+        result = parse.book(parse_html(await http.html("/book/7")), 7)
+        assert (result["title"], result["final_price"], result["in_stock"]) == ("Book title", 21750, False)
+    assert requests == ["/book/7", "/book/7/slug"]
 
 
 async def test_html_get_quotes_persian_paths_and_follows_redirects():

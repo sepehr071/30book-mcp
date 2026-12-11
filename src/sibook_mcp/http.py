@@ -1,7 +1,7 @@
 """Shared async HTTP client for 30book.com.
 
 30book is an ASP.NET Blazor Server site with no JSON API. Two kinds of page:
-- plain server-rendered HTML (book page, home, landing pages): `html(path)`;
+- HTML pages (book, home, landing pages): `html(path)` renders book details if the initial page is a Blazor shell;
 - list pages (search, category, publisher, author, tag, best sellers, ...) whose book cards are drawn after load by a
   Blazor circuit: `render(path, ready)` opens one with `blazor.Circuit` and returns the rendered component trees.
 Every tool goes through these two. `_send` caps concurrency, retries transient failures with backoff and turns HTTP
@@ -23,7 +23,7 @@ from httpx_curl_cffi import AsyncCurlTransport
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .blazor import Circuit, CircuitError
-from .dom import Node
+from .dom import Node, parse_html, to_html
 from .parse import path_quote
 
 SITE = "https://www.30book.com"
@@ -158,12 +158,17 @@ def _get_client() -> tuple[httpx.AsyncClient, asyncio.Semaphore, asyncio.Semapho
 
 
 async def html(path: str) -> str:
-    """GET a server-rendered page (`/book/123`, `/`, `/landing/pod`) and return its HTML."""
+    """GET a page and return its HTML, rendering and caching book details when needed."""
     hit = _pages.get(path)
     if hit and time.monotonic() - hit[0] < PAGE_TTL:
         return hit[1]
-    text = (await _send(SITE + path_quote(path))).text
+    page = await _send(SITE + path_quote(path))
+    text = page.text
     if path.startswith("/book/"):
+        if "<!--Blazor:" in text and not parse_html(text).find("h1", "product-title"):
+            trees = await _render(page, "", lambda roots: any(t.find("h1", "product-title") for t in roots))
+            detail = next(t for t in trees if t.find("h1", "product-title"))
+            text += to_html(detail)  # Keep the initial page's JSON-LD for sold-out prices.
         if len(_pages) >= PAGE_CACHE_MAX:
             _pages.pop(next(iter(_pages)))
         _pages[path] = (time.monotonic(), text)
@@ -182,6 +187,16 @@ async def render(
     page = await _send(
         SITE + path_quote(base)
     )  # dummy slugs redirect (301) to the canonical URL, which drops the query
+    return await _render(page, qs, ready, type_into=type_into)
+
+
+async def _render(
+    page: httpx.Response,
+    qs: str,
+    ready: Callable[[list[Node]], bool],
+    *,
+    type_into: tuple[str, str, str] | None = None,
+) -> list[Node]:
     href = str(page.url) + (f"?{qs}" if qs else "")
     for attempt in (1, 2, 3):
         client, _, circuits = _get_client()

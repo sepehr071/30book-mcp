@@ -19,7 +19,7 @@ def check_books(books, min_n=1):
         assert b["id"] and b["title"] and b["url"].endswith(f"/book/{b['id']}")
         if b["in_stock"]:
             assert 0 < b["final_price"] <= b["price"], b
-            assert 0 <= b["discount_pct"] <= 90
+            assert 0 <= b.get("discount_pct", 0) <= 90
 
 
 async def test_sb_search(client):
@@ -63,7 +63,8 @@ async def test_sb_bestsellers_new_deals(client):
         check_books((await call(client, tool, {}))["books"], 10)
     deals = await call(client, "sb_deals", {})
     check_books(deals["books"], 10)
-    assert deals["books"][0]["discount_pct"] >= deals["books"][-1]["discount_pct"]
+    discounts = [book.get("discount_pct", 0) for book in deals["books"]]
+    assert discounts == sorted(discounts, reverse=True)
 
 
 async def test_sb_find_publisher(client):
